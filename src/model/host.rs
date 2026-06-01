@@ -7,12 +7,18 @@ const LOG_BUFFER_CAPACITY: usize = 1000;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "connection", rename_all = "lowercase")]
 pub enum ConnectionType {
-    #[serde(rename = "unix")]
-    UnixSocket(PathBuf),
+    Unix {
+        socket: PathBuf,
+    },
     Tcp {
         host:   String,
         port:   u16,
-        tls:    Option<TlsConfig>,
+        #[serde(default)]
+        tls:    bool,
+        #[serde(default)]
+        cert_path: Option<PathBuf>,
+        #[serde(default)]
+        ca_cert:   Option<PathBuf>,
     },
 }
 
@@ -25,10 +31,9 @@ pub enum HostStatus {
 
 // Represents a single Docker host entry from config — its name and how to connect to it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "host", rename_all = "lowercase")]
 pub struct HostConfig {
-    #[serde(flatten)]
     pub name:       String,
+    #[serde(flatten)]
     pub connection: ConnectionType,
 }
 
@@ -55,18 +60,31 @@ pub struct ComposeGroup {
 
 impl ConnectionType {
     pub fn is_local(&self) -> bool {
-        matches!(self, Self::UnixSocket(_))
+        matches!(self, Self::Unix { .. })
     }
 
     pub fn default_socket() -> Self {
-        Self::UnixSocket(PathBuf::from("/var/run/docker.sock"))
+        Self::Unix { socket: PathBuf::from("/var/run/docker.sock") }
     }
 
     /// Returns the address string bollard expects
     pub fn bollard_addr(&self) -> String {
         match self {
-            Self::UnixSocket(path) => format!("unix://{}", path.display()),
+            Self::Unix { socket } => format!("unix://{}", socket.display()),
             Self::Tcp { host, port, .. } => format!("tcp://{}:{}", host, port),
+        }
+    }
+
+    /// The filesystem socket path bollard's `connect_with_unix` expects.
+    /// Strips a leading `unix://` since the config may write the URL form
+    /// (`unix:///var/run/docker.sock`).
+    pub fn socket_path(&self) -> Option<String> {
+        match self {
+            Self::Unix { socket } => {
+                let s = socket.to_string_lossy();
+                Some(s.strip_prefix("unix://").unwrap_or(&s).to_string())
+            }
+            Self::Tcp { .. } => None,
         }
     }
 }
@@ -129,14 +147,12 @@ impl HostState {
     // Finds the container matching `id` and updates its live stats —
     // CPU%, memory usage, and network rx/tx byte counts.
     pub fn apply_stats_update(&mut self, id: &str, cpu: f64, mem: u64, net_rx: u64, net_tx: u64){
-        self.containers.iter_mut()
-            .find(|container| container.id == id)
-            .map(|container| {
-                container.cpu_percent = cpu;
-                container.mem_usage = mem;
-                container.net_rx = net_rx;
-                container.net_tx = net_tx;
-            });
+        if let Some(container) = self.containers.iter_mut().find(|container| container.id == id) {
+            container.cpu_percent = cpu;
+            container.mem_usage = mem;
+            container.net_rx = net_rx;
+            container.net_tx = net_tx;
+        }
     }
 
     // Finds the container matching `id` and appends a new log line to its
@@ -223,7 +239,7 @@ impl HostState {
                 .unwrap_or_else(|| "ungrouped".to_string());
 
             map.entry(key)
-                .or_insert_with(Vec::new)
+                .or_default()
                 .push(container.clone());
         }
 
@@ -243,7 +259,7 @@ impl HostState {
 }
 
 impl HostConfig {
-    pub fn new(&self, name: String, connection: ConnectionType) -> Self {
+    pub fn new(name: String, connection: ConnectionType) -> Self {
         Self { name, connection, }
     }
     //Returns a human-readable label for the tab bar (could be name or derived from connection details)

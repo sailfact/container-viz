@@ -7,31 +7,47 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use crate::HostConfig;
+use crate::model::ConnectionType;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "config", rename_all = "lowercase")]
 pub struct AppConfig {
     #[serde(default = "default_safe_mode")]
     pub safe_mode: bool,
 
-    #[serde(default = "default_tick_rate")]
+    #[serde(default = "default_tick_rate", rename = "tick_rate_ms")]
     pub tick_rate: u64,
-    
+
     #[serde(default = "default_log_tail_lines")]
     pub log_tail_lines: u64,
-    
+
     #[serde(default)]
     pub hosts: Vec<HostConfig>,
 }
 
 impl AppConfig {
-    // Reads and parses the TOML config file from disk, 
-    // returning an error if the file is missing or malformed
+    // Reads and parses the TOML config file from disk. A missing file is not an
+    // error — it falls back to a single local Unix-socket host so the app runs
+    // out of the box. Only a malformed file is fatal.
     pub fn load(&self) -> Result<AppConfig> {
         let path = self.path();
-        let contents = fs::read_to_string(path)?;
+        let contents = match fs::read_to_string(&path) {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(AppConfig::with_default_local_host());
+            }
+            Err(e) => return Err(e.into()),
+        };
         let config: AppConfig = toml::from_str(&contents)?;
         Ok(config)
+    }
+
+    // A default config pointing at the local Docker Unix socket — used when no
+    // config file exists yet.
+    pub fn with_default_local_host() -> Self {
+        Self {
+            hosts: vec![HostConfig::new("local".to_string(), ConnectionType::default_socket())],
+            ..Self::default()
+        }
     }
     
     // Writes the current config back to disk, 
@@ -87,4 +103,67 @@ fn default_tick_rate() -> u64 {
  
 fn default_log_tail_lines() -> u64 {
     100
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ConnectionType;
+
+    // Mirrors the documented format in CLAUDE.md — guards the serde layout.
+    const SAMPLE: &str = r#"
+safe_mode = true
+tick_rate_ms = 1000
+log_tail_lines = 100
+
+[[hosts]]
+name = "local"
+connection = "unix"
+socket = "unix:///var/run/docker.sock"
+
+[[hosts]]
+name = "remote"
+connection = "tcp"
+host = "192.168.1.100"
+port = 2376
+tls = true
+cert_path = "~/.docker/certs/remote"
+"#;
+
+    #[test]
+    fn parses_documented_format() {
+        let cfg: AppConfig = toml::from_str(SAMPLE).expect("sample config should parse");
+
+        assert!(cfg.safe_mode);
+        assert_eq!(cfg.tick_rate, 1000);
+        assert_eq!(cfg.log_tail_lines, 100);
+        assert_eq!(cfg.hosts.len(), 2);
+
+        assert_eq!(cfg.hosts[0].name, "local");
+        match &cfg.hosts[0].connection {
+            ConnectionType::Unix { socket } => {
+                assert_eq!(socket.to_string_lossy(), "unix:///var/run/docker.sock");
+            }
+            other => panic!("expected unix host, got {other:?}"),
+        }
+
+        assert_eq!(cfg.hosts[1].name, "remote");
+        match &cfg.hosts[1].connection {
+            ConnectionType::Tcp { host, port, tls, cert_path, .. } => {
+                assert_eq!(host, "192.168.1.100");
+                assert_eq!(*port, 2376);
+                assert!(*tls);
+                assert!(cert_path.is_some());
+            }
+            other => panic!("expected tcp host, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn missing_keys_use_defaults() {
+        let cfg: AppConfig = toml::from_str("").expect("empty config should parse");
+        assert!(cfg.safe_mode);
+        assert_eq!(cfg.tick_rate, 1000);
+        assert!(cfg.hosts.is_empty());
+    }
 }

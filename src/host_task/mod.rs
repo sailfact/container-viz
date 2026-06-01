@@ -50,6 +50,7 @@ struct SessionTasks {
 
 struct LogStream {
     container_id: String,
+    timestamps: bool,
     handle: JoinHandle<()>,
 }
 
@@ -203,18 +204,18 @@ impl HostTask {
                     item.context("pull_image")?;
                 }
             }
-            HostCommand::TailLogs { id, lines } => {
-                let already_tailing = tasks
-                    .log
-                    .as_ref()
-                    .is_some_and(|l| l.container_id == id && !l.handle.is_finished());
+            HostCommand::TailLogs { id, lines, timestamps } => {
+                let already_tailing = tasks.log.as_ref().is_some_and(|l| {
+                    l.container_id == id && l.timestamps == timestamps && !l.handle.is_finished()
+                });
 
                 if !already_tailing {
                     if let Some(LogStream { handle, .. }) = tasks.log.take() {
                         handle.abort();
                     }
-                    let handle = spawn_log_task(docker.clone(), id.clone(), lines, self.tx.clone());
-                    tasks.log = Some(LogStream { container_id: id, handle });
+                    let handle =
+                        spawn_log_task(docker.clone(), id.clone(), lines, timestamps, self.tx.clone());
+                    tasks.log = Some(LogStream { container_id: id, timestamps, handle });
                 }
             }
             HostCommand::Shutdown => unreachable!("Shutdown intercepted in run_connected"),

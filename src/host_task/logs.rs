@@ -9,14 +9,14 @@ use tokio::task::JoinHandle;
 
 use crate::model::HostUpdate;
 
-pub(super) fn spawn_log_task(docker: Docker, container_id: String, tail: u64, tx: mpsc::Sender<HostUpdate>) -> JoinHandle<()> {
+pub(super) fn spawn_log_task(docker: Docker, container_id: String, tail: u64, timestamps: bool, tx: mpsc::Sender<HostUpdate>) -> JoinHandle<()> {
     tokio::spawn(async move {
         let opts = LogsOptionsBuilder::default()
             .follow(true)
             .stdout(true)
             .stderr(true)
             .tail(&tail.to_string())
-            .timestamps(false)
+            .timestamps(timestamps)
             .build();
         let mut stream = docker.logs(&container_id, Some(opts));
 

@@ -6,6 +6,31 @@ A terminal-based Docker container visualiser with a LazyVim-inspired look and fe
 
 ---
 
+## Getting Started
+
+```bash
+cargo build --release        # optimised build
+cargo run                    # debug build + run
+```
+
+With **no config file present**, the app connects to the local Docker daemon at
+`/var/run/docker.sock` out of the box — just run it. To manage additional hosts,
+create `~/.config/container-viz/config.toml` (see the Config section below).
+
+**Requirements:**
+- A reachable Docker daemon (local socket, or remote TCP/TLS).
+- A [Nerd Font](https://www.nerdfonts.com/) for the state/status icons.
+- The `docker` CLI on `PATH` for the `e` (exec shell) action — it suspends the
+  TUI and hands the terminal to `docker exec -it`, targeting the selected
+  container's host.
+
+```bash
+cargo test     # unit tests (config parsing, CPU% derivation)
+cargo clippy   # lint
+```
+
+---
+
 ## Architecture
 
 One async `tokio` task per host (`HostTask`). Each task owns its `bollard` Docker client, polls container lists and stats, tails logs, and sends typed update messages into a shared `mpsc` channel. The main event loop drains the channel each tick, merges updates into central `AppState`, and renders the TUI. User-triggered actions are sent back to the relevant `HostTask` via a per-host back-channel (`mpsc::Sender<HostCommand>`).
@@ -68,15 +93,15 @@ HostTask (one per host)
 **Panels:**
 - **Tab bar** — one tab per host, `[+]` opens host manager, active host highlighted
 - **Container list** — scrollable table, selected row highlighted, Nerdfont icons for state
-- **Detail panel** — metadata + CPU/mem sparklines for selected container, toggled with `d`
-- **Log panel** — tailing logs for selected container, toggled with `l`
+- **Detail panel** — metadata + CPU/mem sparklines for selected container, toggled with `d` (shown beneath the list)
+- **Log panel** — `l` enters LOGS mode, which replaces the body with the tailing log view for the selected container
 - **Statusline** — current host, container counts, safe mode indicator, current mode
 
 **Floating overlays:**
 - Confirmation dialog — destructive actions when safe mode is on
-- Host manager — add/edit/remove hosts, test connection
+- Host manager (`H`) — read-only view of configured hosts and their status (hosts are managed via the config file)
 - Help popup (`?`) — keybind reference
-- Command palette (`:`) — fuzzy action search
+- Command palette (`:`) — fuzzy action search, `Enter` runs the selection
 
 ---
 
@@ -133,6 +158,10 @@ Appears as a floating popup centred on screen. `y` confirms, any other key dismi
 
 ### Config (`~/.config/container-viz/config.toml`)
 
+The file is optional — if it is missing, the app falls back to a single local
+Unix-socket host. When present, every `[[hosts]]` entry needs a `connection`
+discriminator (`"unix"` or `"tcp"`).
+
 ```toml
 safe_mode = true
 tick_rate_ms = 1000
@@ -140,7 +169,8 @@ log_tail_lines = 100
 
 [[hosts]]
 name = "homelab"
-socket = "unix:///var/run/docker.sock"
+connection = "unix"
+socket = "unix:///var/run/docker.sock"   # the `unix://` prefix is optional
 
 [[hosts]]
 name = "vps-01"
@@ -148,7 +178,8 @@ connection = "tcp"
 host = "192.168.1.100"
 port = 2376
 tls = true
-cert_path = "~/.docker/certs/vps-01"
+cert_path = "~/.docker/certs/vps-01"     # dir holding cert.pem / key.pem / ca.pem
+# ca_cert = "~/.docker/certs/vps-01/ca.pem"  # optional CA override
 
 [[hosts]]
 name = "nas"
@@ -157,6 +188,12 @@ host = "192.168.1.50"
 port = 2375
 tls = false
 ```
+
+| Key | Default | Notes |
+|---|---|---|
+| `safe_mode` | `true` | Gate destructive actions behind a confirm dialog |
+| `tick_rate_ms` | `1000` | UI refresh / update-drain interval |
+| `log_tail_lines` | `100` | Lines requested when a log tail starts |
 
 ### Core Models
 
@@ -167,8 +204,14 @@ struct HostConfig {
 }
 
 enum ConnectionType {
-    UnixSocket(PathBuf),
-    Tcp { host: String, port: u16, tls: Option<TlsConfig> },
+    Unix { socket: PathBuf },
+    Tcp {
+        host: String,
+        port: u16,
+        tls: bool,
+        cert_path: Option<PathBuf>,
+        ca_cert: Option<PathBuf>,
+    },
 }
 
 struct HostState {
@@ -225,20 +268,29 @@ enum HostCommand {
     RemoveContainer(String),
     ExecShell(String),
     PullImage(String),
-    TailLogs { id: String, lines: u64 },
+    TailLogs { id: String, lines: u64, timestamps: bool },
     Shutdown,
 }
 
 struct AppState {
     hosts: Vec<HostState>,
+    command_tx: Vec<mpsc::Sender<HostCommand>>, // per-host back-channel
     active_tab: usize,
     mode: AppMode,
     safe_mode: bool,
-    log_buffer: VecDeque<String>,
+    // Log-viewer view state (lines live per-container in ContainerInfo)
+    log_tail_lines: u64,
     log_follow: bool,
-    show_detail: bool,
+    log_filter: Option<String>,
+    log_filter_input: bool,
+    log_timestamps: bool,
+    log_scroll: u16,
+    show_details: bool,
     pending_action: Option<PendingAction>,
+    pending_exec: Option<(usize, String)>,      // (host_index, container_id)
     command_query: String,
+    command_selected: usize,
+    status_message: Option<StatusMessage>,
 }
 
 enum AppMode {
@@ -264,8 +316,8 @@ struct PendingAction {
 |---|---|
 | Host unreachable on startup | Tab renders with red indicator and error message; retries every 10s |
 | Host drops mid-session | `HostTask` sends `StatusChange(Unreachable(...))`, tab updates; retries automatically |
-| Action fails | Non-blocking error notification in statusline, auto-dismisses after 3s |
-| Config parse error | Fatal on startup, printed to stderr with field reference |
+| Action fails | Logged non-fatally in the `HostTask`; statusline toasts are wired for client-side feedback and auto-dismiss after 3 ticks (routing daemon-side action errors to the UI is a TODO) |
+| Config parse error | Fatal on startup, printed to stderr (a *missing* file is not an error — it falls back to the local socket) |
 | TLS error | Surfaced as `Unreachable` with specific cert/handshake error message |
 
 ---

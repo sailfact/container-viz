@@ -9,13 +9,18 @@ use crate::AppState;
 
 pub fn render(f: &mut Frame, area: Rect, state: &AppState) {
     let host = state.active_host();
-    let title = match host.selected_container() {
+    let selected = host.selected_container();
+    let title = match &selected {
         Some(c) => format!(" Logs: {} ", c.name),
         None => " Logs ".to_string(),
     };
 
-    // 1. Filter down to matching lines (owned, so the borrow on log_buffer ends here).
-    let filtered: Vec<&str> = apply_filter(&state.log_buffer, state.log_filter.as_deref());
+    // Lines come from the selected container's per-container ring buffer.
+    let empty = std::collections::VecDeque::new();
+    let log_lines = selected.as_ref().map(|c| &c.log_lines).unwrap_or(&empty);
+
+    // 1. Filter down to matching lines.
+    let filtered: Vec<&str> = apply_filter(log_lines, state.log_filter.as_deref());
 
     // 2. Turn each surviving line into a styled Line, highlighting the match.
     let lines: Vec<Line> = filtered

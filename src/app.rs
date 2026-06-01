@@ -1,7 +1,6 @@
 // app.rs
 // Implments AppState
 
-use std::collections::VecDeque;
 use tokio::sync::mpsc;
 
 use crate::config::AppConfig;
@@ -16,19 +15,23 @@ impl AppState {
             .iter()
             .map(|host_config| HostState::new(host_config.clone()))
             .collect();
-        Self { 
+        Self {
             hosts,
             command_tx,
-            active_tab: 0, 
-            mode: AppMode::Normal, 
-            safe_mode: config.safe_mode, 
-            log_buffer: VecDeque::new(), 
-            log_follow: true, 
-            log_filter: None, 
-            show_details: false, 
-            pending_action: None, 
-            command_query: String::new(), 
-            status_message: None, 
+            active_tab: 0,
+            mode: AppMode::Normal,
+            safe_mode: config.safe_mode,
+            log_tail_lines: config.log_tail_lines,
+            log_follow: true,
+            log_filter: None,
+            log_filter_input: false,
+            log_timestamps: false,
+            show_details: false,
+            pending_action: None,
+            pending_exec: None,
+            command_query: String::new(),
+            command_selected: 0,
+            status_message: None,
             log_scroll: 0,
         }
     }
@@ -48,23 +51,23 @@ impl AppState {
     // next_tab()
     // Move to next host tab wrapping around
     pub fn next_tab(&mut self) {
-        if self.hosts.is_empty() {
-            return;
-        } else if self.active_tab == self.hosts.len() - 1 {
-            self.active_tab = 0;
-        } else {
-            self.active_tab += 1;
+        if !self.hosts.is_empty() {
+            if self.active_tab == self.hosts.len() - 1 {
+                self.active_tab = 0;
+            } else {
+                self.active_tab += 1;
+            }
         }
     }
     // prev_tab()
     // Move to previous host tab wrapping around 
     pub fn prev_tab(&mut self) {
-        if self.hosts.is_empty() {
-            return;
-        } else if self.active_tab == 0 {
-            self.active_tab = self.hosts.len() - 1;
-        } else {
-            self.active_tab -= 1;
+        if !self.hosts.is_empty() {
+            if self.active_tab == 0 {
+                self.active_tab = self.hosts.len() - 1;
+            } else {
+                self.active_tab -= 1;
+            }
         }
     }
     
@@ -103,6 +106,12 @@ impl AppState {
     // dispatch_command()
     // dispatch a 'HostCommand' to the given hosts back-channel
     pub fn dispatch_command(&mut self, host_idx: usize, cmd: HostCommand) {
+        // Exec needs the terminal handed over; the host task can't do that, so
+        // the main loop intercepts it via `pending_exec`.
+        if let HostCommand::ExecShell(id) = cmd {
+            self.pending_exec = Some((host_idx, id));
+            return;
+        }
         if self.safe_mode && cmd.is_destructive() {
             // hold it, show confirmation dialog
             self.set_pending_action(PendingAction { 
@@ -173,4 +182,127 @@ impl AppState {
             }
         }
     }
+
+    /* Logs */
+    // enter_logs
+    // Switch into Logs mode for the selected container and start a tail stream.
+    pub fn enter_logs(&mut self) {
+        let host_idx = self.active_tab;
+        let Some(id) = self.active_host().selected_container().map(|c| c.id) else {
+            self.set_status("No container selected".to_string(), MessageLevel::Warn);
+            return;
+        };
+        self.log_scroll = 0;
+        self.log_follow = true;
+        self.log_filter = None;
+        self.log_filter_input = false;
+        self.mode = AppMode::Logs;
+        self.send_command(host_idx, self.tail_logs_command(id));
+    }
+
+    // toggle_log_timestamps
+    // Flip the timestamp flag and re-tail so the change takes effect.
+    pub fn toggle_log_timestamps(&mut self) {
+        self.log_timestamps = !self.log_timestamps;
+        let host_idx = self.active_tab;
+        if let Some(id) = self.active_host().selected_container().map(|c| c.id) {
+            self.send_command(host_idx, self.tail_logs_command(id));
+        }
+    }
+
+    fn tail_logs_command(&self, id: String) -> HostCommand {
+        HostCommand::TailLogs {
+            id,
+            lines: self.log_tail_lines,
+            timestamps: self.log_timestamps,
+        }
+    }
+
+    /* Command palette */
+    // palette_actions
+    // Build the container-action list for the active host's selection.
+    pub fn palette_actions(&self) -> Vec<crate::model::PaletteAction> {
+        use crate::model::PaletteAction;
+
+        let Some(c) = self.active_host().selected_container() else {
+            return vec![];
+        };
+        let id = c.id.clone();
+        let running = c.is_running();
+
+        vec![
+            PaletteAction { label: "Start".into(),   description: "Start the container".into(),   command: HostCommand::StartContainer(id.clone()),   available: !running },
+            PaletteAction { label: "Stop".into(),    description: "Stop the container".into(),    command: HostCommand::StopContainer(id.clone()),    available: running },
+            PaletteAction { label: "Restart".into(), description: "Restart the container".into(), command: HostCommand::RestartContainer(id.clone()), available: running },
+            PaletteAction { label: "Remove".into(),  description: "Remove the container".into(),  command: HostCommand::RemoveContainer(id.clone()),  available: true },
+            PaletteAction { label: "Exec".into(),    description: "Open a shell".into(),          command: HostCommand::ExecShell(id.clone()),        available: running },
+            PaletteAction { label: "Pull".into(),    description: "Pull latest image".into(),     command: HostCommand::PullImage(id),                available: true },
+        ]
+    }
+
+    // palette_filtered
+    // Fuzzy-filter the available actions by the current query, best match first.
+    pub fn palette_filtered(&self) -> Vec<crate::model::PaletteAction> {
+        let query = &self.command_query;
+        let mut scored: Vec<(u32, crate::model::PaletteAction)> = self
+            .palette_actions()
+            .into_iter()
+            .filter(|a| a.available)
+            .filter_map(|a| {
+                let s = palette_score(query, &a.label);
+                (query.is_empty() || s > 0).then_some((s, a))
+            })
+            .collect();
+
+        scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        scored.into_iter().map(|(_, a)| a).collect()
+    }
+
+    // palette_move
+    // Move the palette selection by `delta`, clamped to the filtered list.
+    pub fn palette_move(&mut self, delta: isize) {
+        let len = self.palette_filtered().len();
+        if len == 0 {
+            self.command_selected = 0;
+            return;
+        }
+        let max = len - 1;
+        let next = self.command_selected as isize + delta;
+        self.command_selected = next.clamp(0, max as isize) as usize;
+    }
+
+    // palette_execute
+    // Dispatch the currently-selected palette action and return to Normal mode.
+    pub fn palette_execute(&mut self) {
+        let cmd = self
+            .palette_filtered()
+            .into_iter()
+            .nth(self.command_selected)
+            .map(|a| a.command);
+
+        let host_idx = self.active_tab;
+        self.set_mode(AppMode::Normal);
+        self.command_selected = 0;
+        if let Some(cmd) = cmd {
+            self.dispatch_command(host_idx, cmd);
+        }
+    }
+}
+
+/// Subsequence scoring: every query char must appear in order; adjacency scores higher.
+pub fn palette_score(query: &str, label: &str) -> u32 {
+    let label = label.to_lowercase();
+    let mut chars = label.chars();
+    let mut total = 0u32;
+    let mut streak = 0u32;
+    for q in query.to_lowercase().chars() {
+        match chars.find(|&c| c == q) {
+            Some(_) => {
+                streak += 1;
+                total += streak;
+            }
+            None => return 0,
+        }
+    }
+    total + 1
 }

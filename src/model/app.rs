@@ -1,5 +1,4 @@
 use tokio::sync::mpsc;
-use std::collections::VecDeque;
 use super::*;
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -30,12 +29,18 @@ pub struct AppState {
     pub active_tab:         usize,
     pub mode:               AppMode,
     pub safe_mode:          bool,
-    pub log_buffer:         VecDeque<String>,
+    pub log_tail_lines:     u64,
     pub log_follow:         bool,
     pub log_filter:         Option<String>,
+    pub log_filter_input:   bool,
+    pub log_timestamps:     bool,
     pub show_details:       bool,
     pub pending_action:     Option<PendingAction>,
+    /// Set when the user requests an interactive shell; the main loop drains
+    /// this, suspends the TUI, and runs `docker exec`. `(host_index, container_id)`.
+    pub pending_exec:       Option<(usize, String)>,
     pub command_query:      String,
+    pub command_selected:   usize,
     pub status_message:    Option<StatusMessage>,
     pub log_scroll:         u16,
 }

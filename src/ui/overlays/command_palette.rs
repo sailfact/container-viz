@@ -2,13 +2,13 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Clear, List, ListItem, Paragraph},
+    widgets::{Block, BorderType, Clear, List, ListItem, ListState, Paragraph},
     Frame,
 };
-use crate::{HostCommand, HostState, PaletteAction};
+use crate::AppState;
 use super::centred_rect;
 
-pub fn render(f: &mut Frame, area: Rect, query: &str, host: &HostState) {
+pub fn render(f: &mut Frame, area: Rect, state: &AppState) {
     let popup = centred_rect(60, 52, area);
     f.render_widget(Clear, popup);
 
@@ -24,69 +24,27 @@ pub fn render(f: &mut Frame, area: Rect, query: &str, host: &HostState) {
 
     let prompt = Line::from(vec![
         Span::styled(" : ", Style::default().fg(Color::Magenta)),
-        Span::raw(query),
+        Span::raw(state.command_query.as_str()),
         Span::styled("▏", Style::default().fg(Color::DarkGray)), // fake cursor
     ]);
     f.render_widget(Paragraph::new(prompt), prompt_area);
 
-    let items: Vec<ListItem> = filtered_actions(query, host)
-        .into_iter()
+    let actions = state.palette_filtered();
+    let items: Vec<ListItem> = actions
+        .iter()
         .map(|a| {
             ListItem::new(Line::from(vec![
                 Span::styled(format!("{:<12}", a.label), Style::default().add_modifier(Modifier::BOLD)),
-                Span::styled(a.description, Style::default().fg(Color::DarkGray)),
+                Span::styled(a.description.clone(), Style::default().fg(Color::DarkGray)),
             ]))
         })
         .collect();
 
-    f.render_widget(List::new(items), list_area);
-}
+    let list = List::new(items)
+        .highlight_style(Style::default().bg(Color::Magenta).fg(Color::Black).add_modifier(Modifier::BOLD))
+        .highlight_symbol("▶ ");
 
-fn filtered_actions(query: &str, host: &HostState) -> Vec<PaletteAction> {
-    let mut scored: Vec<(u32, PaletteAction)> = all_actions(host)
-        .into_iter()
-        .filter(|a| a.available)
-        .filter_map(|a| {
-            let s = score(query, &a.label);
-            (query.is_empty() || s > 0).then_some((s, a))
-        })
-        .collect();
-
-    scored.sort_by(|a, b| b.0.cmp(&a.0)); // highest score first
-    scored.into_iter().map(|(_, a)| a).collect()
-}
-
-/// Subsequence scoring: every query char must appear in order; adjacency scores higher.
-fn score(query: &str, label: &str) -> u32 {
-    let label = label.to_lowercase();
-    let mut chars = label.chars();
-    let mut total = 0u32;
-    let mut streak = 0u32;
-    for q in query.to_lowercase().chars() {
-        match chars.find(|&c| c == q) {
-            Some(_) => {
-                streak += 1;
-                total += streak; // consecutive matches compound
-            }
-            None => return 0, // a query char missing → not a match at all
-        }
-    }
-    total + 1 // +1 so an empty query still beats a non-match
-}
-
-fn all_actions(host: &HostState) -> Vec<PaletteAction> {
-    let Some(c) = host.selected_container() else {
-        return vec![]; // nothing selected → no container actions
-    };
-    let id = c.id.clone();
-    let running = c.is_running();
-
-    vec![
-        PaletteAction { label: "Start".into(),   description: "Start the container".into(),    command: HostCommand::StartContainer(id.clone()),   available: !running },
-        PaletteAction { label: "Stop".into(),    description: "Stop the container".into(),     command: HostCommand::StopContainer(id.clone()),    available: running },
-        PaletteAction { label: "Restart".into(), description: "Restart the container".into(),  command: HostCommand::RestartContainer(id.clone()), available: running },
-        PaletteAction { label: "Remove".into(),  description: "Remove the container".into(),   command: HostCommand::RemoveContainer(id.clone()),  available: true },
-        PaletteAction { label: "Exec".into(),    description: "Open a shell".into(),           command: HostCommand::ExecShell(id.clone()),        available: running },
-        PaletteAction { label: "Pull".into(),    description: "Pull latest image".into(),      command: HostCommand::PullImage(id),                available: true },
-    ]
+    let selected = (!actions.is_empty()).then_some(state.command_selected.min(actions.len() - 1));
+    let mut list_state = ListState::default().with_selected(selected);
+    f.render_stateful_widget(list, list_area, &mut list_state);
 }

@@ -33,7 +33,7 @@ pub enum HostCommand {
     RemoveContainer(String),
     ExecShell(String),
     PullImage(String),
-    TailLogs { id: String, lines: u64 },
+    TailLogs { id: String, lines: u64, timestamps: bool },
     Shutdown,
 }
 
