@@ -44,12 +44,30 @@ pub fn render(f: &mut Frame, area: Rect, state: &AppState) {
             Block::bordered()
                 .border_type(BorderType::Rounded)
                 .title(title)
+                .title_bottom(keybind_hint())
                 .title_bottom(Line::from(follow_marker).right_aligned()),
         )
         .scroll((scroll_y, 0))
         .wrap(Wrap { trim: false });
 
     f.render_widget(para, area);
+}
+
+/// Dimmed hint of the common log-mode keys, shown along the panel's bottom border.
+/// Full reference lives in the `?` help overlay.
+fn keybind_hint() -> Line<'static> {
+    let dim = Style::default().fg(Color::DarkGray);
+    let key = Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+    Line::from(vec![
+        Span::styled(" j/k", key),
+        Span::styled(" scroll ", dim),
+        Span::styled("f", key),
+        Span::styled(" follow ", dim),
+        Span::styled("/", key),
+        Span::styled(" filter ", dim),
+        Span::styled("Esc", key),
+        Span::styled(" back ", dim),
+    ])
 }
 
 fn apply_filter<'a>(

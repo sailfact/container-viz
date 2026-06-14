@@ -195,6 +195,77 @@ tls = false
 | `tick_rate_ms` | `1000` | UI refresh / update-drain interval |
 | `log_tail_lines` | `100` | Lines requested when a log tail starts |
 
+### Adding a remote host
+
+Hosts are managed through the config file — the host manager overlay (`H`) is
+read-only. The config is read **once at startup**, so after editing it you must
+restart the app for a new host to appear.
+
+#### 1. Expose the Docker daemon on the remote machine
+
+The remote daemon must be reachable over TCP. **TLS is strongly recommended** —
+an unauthenticated `tcp://` socket grants full root-equivalent control of the
+host to anyone who can reach the port. See Docker's
+[Protect the Docker daemon socket](https://docs.docker.com/engine/security/protect-access/)
+guide to generate a CA, server cert, and client cert/key, and to enable the
+daemon's TLS listener (conventionally port `2376`; `2375` is plaintext).
+
+Copy the **client** credentials to the machine running container-viz — by
+default that directory must contain:
+
+```
+cert.pem   # client certificate
+key.pem    # client private key
+ca.pem     # CA certificate (or point ca_cert elsewhere)
+```
+
+#### 2. Add a `[[hosts]]` entry
+
+Edit `~/.config/container-viz/config.toml` and append an entry. For a TLS host:
+
+```toml
+[[hosts]]
+name = "vps-01"            # label shown on the tab
+connection = "tcp"
+host = "192.168.1.100"     # remote IP or hostname
+port = 2376
+tls = true
+cert_path = "~/.docker/certs/vps-01"   # dir holding cert.pem / key.pem / ca.pem
+# ca_cert = "~/.docker/certs/vps-01/ca.pem"  # optional: override the CA path
+```
+
+Notes:
+- `cert_path` is a **directory**, not a file. The client looks for `cert.pem`
+  and `key.pem` inside it; the CA defaults to `ca.pem` in the same directory
+  unless `ca_cert` overrides it.
+- `tls = true` requires `cert_path` — startup fails without it.
+- The client always verifies the daemon's certificate; the cert's SAN must match
+  the `host` value you connect to.
+
+For a trusted private network without TLS (the daemon must be exposing a
+plaintext port, e.g. `2375`):
+
+```toml
+[[hosts]]
+name = "nas"
+connection = "tcp"
+host = "192.168.1.50"
+port = 2375
+tls = false
+```
+
+#### 3. Restart and verify
+
+Restart container-viz. A new tab appears for the host. On startup the app pings
+the daemon, so a misconfiguration fails fast:
+
+- **Green tab** (`Connected`) — the host is reachable; its containers populate the list.
+- **Red tab** (`Unreachable`) — connection failed (wrong port, TLS
+  handshake/cert mismatch, daemon not listening). The tab and the host manager
+  (`H`) show the `Unreachable` status. The host task retries automatically every
+  10s, so the tab turns green on its own once the underlying issue is fixed —
+  no restart needed for a host that was already in the config.
+
 ### Core Models
 
 ```rust
