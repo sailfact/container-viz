@@ -1,6 +1,6 @@
 // config.rs
 // Implements AppConfig and HostConfig
-// AppConfig is the top-level configuration object, loaded from ~/.config/container-viz/config.tom
+// AppConfig is the top-level configuration object, loaded from ~/.config/container-viz/config.toml
 use std::path::PathBuf;
 use std::fs;
 use anyhow::Result;
