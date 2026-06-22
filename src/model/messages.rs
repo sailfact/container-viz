@@ -15,6 +15,7 @@ pub enum HostUpdate {
         line: String,
     },
     StatusChange(HostStatus),
+    ActionResult { label: String, ok: bool, detail: String },
 }
 
 #[derive(Debug, Clone)]

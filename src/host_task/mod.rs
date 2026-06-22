@@ -131,9 +131,25 @@ impl HostTask {
 
                 cmd = self.rx.recv() => match cmd {
                     Some(HostCommand::Shutdown) | None => break SessionExit::Shutdown,
-                    // Action failures are non-fatal. TODO: route to the UI via
-                    // a HostUpdate::ActionResult variant for a statusline toast.
-                    Some(other) => { let _ = self.handle_command(&docker, other, &mut tasks).await; }
+                    Some(other) => {
+                        let label = other.label().to_string();
+                        match self.handle_command(&docker, other, &mut tasks).await {
+                            Ok(()) => {
+                                let _ = self.tx.send(HostUpdate::ActionResult {
+                                    label,
+                                    ok: true,
+                                    detail: String::new(),
+                                }).await;
+                            }
+                            Err(e) => {
+                                let _ = self.tx.send(HostUpdate::ActionResult {
+                                    label,
+                                    ok: false,
+                                    detail: format!("{e:#}"),
+                                }).await;
+                            }
+                        }
+                    }
                 }
             }
         };

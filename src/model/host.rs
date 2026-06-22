@@ -140,8 +140,12 @@ impl HostState {
     // Replaces the entire container list with a fresh snapshot from Docker.
     // Called when HostTask polls and gets back a new ContainerList update.
     pub fn apply_container_list(&mut self, containers: Vec<ContainerInfo>) {
+        let prev_id = self.containers.get(self.selected).map(|c| c.id.clone());
         self.containers = containers;
-        self.selected = 0; // reset selection to top on new list
+        self.selected = prev_id
+            .and_then(|id| self.containers.iter().position(|c| c.id == id))
+            .unwrap_or(0)
+            .min(self.containers.len().saturating_sub(1));
     }
 
     // Finds the container matching `id` and updates its live stats —
