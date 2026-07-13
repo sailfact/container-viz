@@ -38,7 +38,6 @@ fn destructive_command_in_safe_mode_is_held_for_confirmation() {
 /// the same action — so the command is never sent. This test pins the intended
 /// behaviour; remove `#[ignore]` once `confirm_pending_action` sends directly.
 #[test]
-#[ignore = "documents a real bug: confirm re-queues instead of sending (src/app.rs confirm_pending_action)"]
 fn confirming_pending_action_dispatches_to_host_task() {
     let (mut state, mut rx) = app_state_with_containers(vec![running("a", "x")]);
     state.dispatch_command(0, HostCommand::StopContainer("a".into()));

@@ -99,7 +99,16 @@ impl AppState {
         HostUpdate::StatusChange(status) => {
             host.status = status;
         }
-    }  
+
+        HostUpdate::ActionResult { label, ok, detail } => {
+            let (text, level) = if ok {
+                (format!("{label}: ok"), MessageLevel::Info)
+            } else {
+                (format!("{label} failed: {detail}"), MessageLevel::Error)
+            };
+            self.set_status(text, level);
+        }
+    }
     }
     
     /* Outbound Commands */
@@ -126,7 +135,7 @@ impl AppState {
     // confirm_pending_action
     pub fn confirm_pending_action(&mut self) {
         if let Some(action) = self.pending_action.take() {
-            self.dispatch_command(action.host_index, action.command);
+            self.send_command(action.host_index, action.command);
         }
     }
     
